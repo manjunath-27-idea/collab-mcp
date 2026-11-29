@@ -51,14 +51,14 @@ collab-mcp/
 
 ---
 
-## 3. Running on Compatible Devices (Quick Matrix)
+## 3. Running on Compatible Devices *(Local Host Verified; Remote/Cloud Planned)*
 
-| Device / OS | How It Runs `collab-mcp` | Recommended Transport |
+| Device / OS | How It Runs `collab-mcp` | Transport & Status |
 | :--- | :--- | :--- |
-| **Windows / macOS / Linux (Host PC)** | Python 3.11+ (`uv run collab-mcp` or `python -m collab_mcp`) | `stdio` (local) + `Streamable HTTP` (`127.0.0.1:8765`) |
-| **Second Laptop / Tablet / Dev Box** | Connects as a client over Tailscale / SSH tunnel (no local install needed) | `Streamable HTTP` (`https://...` or `http://100.x.y.z:8765/mcp`) |
-| **Docker / Headless Server** | Runs `collab-mcp` container alongside a DB/build/API backend | `Streamable HTTP` (`0.0.0.0:8765` behind TLS proxy) |
-| **Cloud Browser Client (ChatGPT)** | Connects to HTTPS tunnel URL with Bearer/OAuth credentials | `Streamable HTTP` over HTTPS |
+| **Windows / macOS / Linux (Host PC)** | Python 3.11+ (`mcp>=1.2.0,<2`) via `collab-mcp` or `scripts/start_collab.*` | `stdio` & local `Streamable HTTP` (`127.0.0.1`) — **Verified** |
+| **Second Laptop / Dev Box** | Tailscale / SSH tunnel to host `127.0.0.1:8765` | `Streamable HTTP` — **Planned / Unverified** |
+| **Docker / Headless Server** | Containerized `collab-mcp` behind TLS proxy | `Streamable HTTP` — **Planned / Unverified** |
+| **Cloud Browser Client (ChatGPT)** | HTTPS reverse tunnel with OAuth/Bearer middleware | `Streamable HTTP` over HTTPS — **Planned / Unverified** |
 
 ---
 

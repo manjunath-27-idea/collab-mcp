@@ -1543,3 +1543,26 @@ def test_concurrent_mutation_same_agent_rejected(tmp_path: Path) -> None:
             locks.begin_mutation("writer_a")
     finally:
         locks.end_mutation()
+
+
+def test_session_bootstrap_bounds_and_excludes_self_from_snapshot(tmp_path: Path) -> None:
+    import asyncio
+    from collab_mcp.server import build_server
+
+    server = build_server(workspace_root=tmp_path)
+
+    async def check_bounds() -> None:
+        with pytest.raises(Exception):
+            await server.call_tool("session_bootstrap", {"agent": "a", "tail": 0})
+        with pytest.raises(Exception):
+            await server.call_tool("session_bootstrap", {"agent": "a", "tail": 501})
+        with pytest.raises(Exception):
+            await server.call_tool("session_bootstrap", {"agent": "a", "activity_limit": 0})
+        with pytest.raises(Exception):
+            await server.call_tool("session_bootstrap", {"agent": "a", "activity_limit": 201})
+
+        snap = _extract_dict(await server.call_tool("session_bootstrap", {"agent": "a", "tail": 10, "activity_limit": 5}))
+        # Bootstrap call itself is recorded after snapshot creation to avoid self-noise
+        assert all(item["tool"] != "session_bootstrap" for item in snap["recent_activity"])
+
+    asyncio.run(check_bounds())

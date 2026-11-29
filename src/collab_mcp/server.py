@@ -212,9 +212,13 @@ def build_server(
         activity_limit: int = 10,
         token: str = "",
     ) -> dict[str, Any]:
-        """One-call recovery snapshot for new/resumed AI sessions: goal/rules, lock status, board tail, and recent activity."""
+        """One-call recovery snapshot (`tail` 1..500, `activity_limit` 1..200; logged after snapshot)."""
         if policy.auth_enabled:
             policy.authenticate(agent, token or None)
+        if tail <= 0 or tail > 500:
+            raise ValueError("tail must be between 1 and 500")
+        if activity_limit <= 0 or activity_limit > 200:
+            raise ValueError("activity_limit must be between 1 and 200")
         rules_file = workspace_root / "RULES.md"
         has_rules = rules_file.exists()
         board_tail = board.read_tail(tail=tail)

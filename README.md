@@ -102,7 +102,7 @@ flowchart LR
 ## Platform Support Matrix *(Remote/Cross-Device Configs Untested)*
 
 > [!NOTE]
-> **Verified Scope:** Local `stdio`, local `Streamable HTTP` (`127.0.0.1`, two-client interoperability verified), core coordination tools (`session_bootstrap`, `board_*`, `lock_*`, `activity_tail`), atomic cross-process `.collab_lock.json` lock, `TcpJsonAdapter`, `StdioProxyAdapter`, `backends.json` (`--backends`), and `35` passing `pytest` tests (`mcp>=1.2.0,<2`).
+> **Verified Scope:** Local `stdio`, local `Streamable HTTP` (`127.0.0.1`, two-client interoperability verified), core coordination tools (`session_bootstrap`, `board_*`, `lock_*`, `activity_tail`), atomic cross-process `.collab_lock.json` lock, `TcpJsonAdapter`, `StdioProxyAdapter`, `backends.json` (`--backends`), and `36` passing `pytest` tests (`mcp>=1.2.0,<2`).
 > **Planned / Unverified:** HTTP transport-level Bearer/OAuth middleware and cross-device / remote HTTPS tunnel setups.
 
 | Platform | `stdio` (Local Subprocess) | `Streamable HTTP` (URL) | Recommended Setup |
@@ -176,7 +176,12 @@ Or use the included launcher scripts (require `-Config` / `clients.json` by defa
 
 *(See [`AGENTS.md`](./AGENTS.md) for universal AI instructions you can reuse across any MCP-compatible client.)*
 
-### 5. Remote / Cross-Device Access *(Planned — Out of Scope for Local v0.1)*
+### 5. Avoiding Git & Multi-Client Conflicts
+- **Unique Client IDs:** Give every AI window/session its own name and token in `clients.json` (e.g., `claude_1` and `claude_2`, not two sessions sharing `claude`).
+- **One Git Writer at a Time:** Only the `lock_acquire` holder edits files or runs `git add`/`git commit` on the shared branch—preventing working-tree overwrites, `.git/index.lock` collisions, and merge conflicts.
+- **Workspace vs. User Config:** `.mcp.json` in this repo connects **this** VS Code workspace to `http://127.0.0.1:8765/mcp`; add it to your user-level IDE/app config if you want it available across all projects.
+
+### 6. Remote / Cross-Device Access *(Planned — Out of Scope for Local v0.1)*
 - Remote/cross-device setups (LAN via Tailscale/WireGuard/SSH or cloud HTTPS reverse tunnels with HTTP Bearer/OAuth middleware) are **planned and unverified** in v0.1. Keep `collab-mcp` bound to `127.0.0.1` for local use.
 
 ---
