@@ -1,0 +1,20 @@
+{
+  "clients": {
+    "antigravity": {
+      "role": "writer",
+      "token": "replace-with-antigravity-token"
+    },
+    "claude": {
+      "role": "reader",
+      "token": "replace-with-claude-token"
+    },
+    "chatgpt": {
+      "role": "reader",
+      "token": "replace-with-chatgpt-token"
+    },
+    "cursor": {
+      "role": "reader",
+      "token": "replace-with-cursor-token"
+    }
+  }
+}

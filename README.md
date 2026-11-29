@@ -1,0 +1,180 @@
+# Collab MCP (`collab-mcp`)
+
+> **Safe turn-taking for AI agents sharing a live local app like Blender** — a lightweight MCP hub for **Antigravity, Claude, Cursor, ChatGPT**, and other MCP clients with **single-writer TTL locking, token-verified RBAC, a shared discussion board, and an append-only local audit log**.
+
+---
+
+## Why `collab-mcp` Exists (Research & Prior Art)
+
+### Related Tools & Standard Transports
+- **Standard MCP Transports:** The Model Context Protocol (MCP) defines **`stdio`** (1:1 local child process) and **`Streamable HTTP`** (network/multi-client endpoint, superseding raw SSE).
+- **Existing Coordination & Proxy Tools:** Tools like `blender-mcp`, `mcp-for-blender`, `Lockstep MCP` (shared locks, notes, event logs), and `agent-comm` (cross-agent messaging/locks) address pieces of multi-agent coordination.
+
+### What `collab-mcp` Focuses On
+`collab-mcp` packages **safe local turn-taking** for stateful backends (like Blender's non-thread-safe `bpy` socket) and `stdio` MCP children into one small Python server:
+1. **Single-Writer TTL Lock + Uncertain-Timeout Taint:** Prevents two agents from mutating the same live app at once, caps lease duration (`<= 3600s`), and blocks new writes after an uncertain backend timeout until `lock_admin_reset`.
+2. **Token-Verified RBAC:** Enforces `writer` vs `reader` roles across `lock_acquire`, `lock_release`, `board_post`, `board_receipt`, and `MUTATING` backend tools.
+3. **Shared Board & Recovery:** `discussion.txt` (with indentation against header forgery) plus `session_bootstrap` so fresh AI sessions recover goal, rules, lock state, and recent activity in one call.
+4. **Append-Only Local Audit Log:** `activity.jsonl` records caller, tool, and status (skipping corrupt/half-written lines safely).
+
+---
+
+## Multi-AI vs. Single-AI: When to Use Which
+
+| Use **Multi-AI (`collab-mcp`)** When... | Use a **Single AI** When... |
+| :--- | :--- |
+| You are doing **high-stakes stateful work** (3D geometry, DB migrations, prod infra) where **1 Writer + 1 Independent QA Reader** prevents costly mistakes. | You need a **quick script, small bug fix, or 1-file edit** where board handoffs add unnecessary overhead. |
+| You want **parallel work** (writer builds while readers audit topology, logs, or docs). | You are doing **rapid trial-and-error** in a single thread. |
+| You have a **long multi-session project** and need continuity across rate limits or context compaction. | You want the **lowest token cost and latency** on a routine task. |
+
+---
+
+## Architecture & Security Overview
+
+```mermaid
+flowchart LR
+    subgraph Local["Same PC (127.0.0.1)"]
+        L["Antigravity / Cursor / Claude<br/>(stdio or local HTTP)"]
+    end
+    subgraph Remote["Other Devices"]
+        R["Laptop / Dev Box<br/>(Tailscale / WireGuard / SSH)"]
+    end
+    subgraph Cloud["Cloud AI (ChatGPT)"]
+        C["HTTPS Reverse Tunnel<br/>(TLS 1.3 + OAuth/Bearer)"]
+    end
+
+    subgraph Hub["collab-mcp Hub"]
+        AUTH["RBAC & Token Auth<br/>(Reader vs Writer)"]
+        LOCK["Single-Writer<br/>Mutex + TTL Lease"]
+        BOARD["discussion.txt +<br/>activity.jsonl"]
+    end
+
+    subgraph Backends["Shared Backends"]
+        B1["Blender TCP (9876)"]
+        B2["Any stdio MCP Server"]
+        B3["DB / Browser / Hardware"]
+    end
+
+    L & R & C --> AUTH
+    AUTH --> LOCK --> B1 & B2 & B3
+    AUTH --> BOARD
+```
+
+### Security Model (Local v0.1)
+1. **Loopback Only:** Refuses non-loopback `--host` values (such as `0.0.0.0`) until HTTP transport-level auth is implemented.
+2. **Fail-Closed Config:** `--config` is required unless `--allow-unauthenticated` is explicitly passed; missing config files or empty tokens fail startup.
+3. **Per-Client RBAC & Tokens:** Constant-time token verification (`hmac.compare_digest`) enforced on `lock_acquire`, `lock_release`, `lock_admin_reset`, `board_post`, `board_receipt`, and `MUTATING` backend tools.
+4. **Bounded Lease + Taint Guard:** TTL capped at `3600s`; uncertain backend timeouts taint the lock until `lock_admin_reset`.
+5. **Path Sandbox Helper:** `SecurityPolicy.resolve_safe_path()` is implemented and unit-tested as a library helper (no general file-write MCP tool is exposed in v0.1).
+6. **Append-Only Local Audit:** `activity.jsonl` is an ordinary local file (not cryptographically immutable) that skips malformed lines safely on read.
+
+*(See [`TUNNEL_ARCHITECTURE_AND_SECURITY.md`](./TUNNEL_ARCHITECTURE_AND_SECURITY.md) for full visual diagrams.)*
+
+---
+
+## Rules & Lightweight Coordination
+
+`collab-mcp` keeps coordination minimal so advanced AIs stay fast:
+- **Enforced automatically in code:** Mutex lock + TTL auto-expiry, RBAC (`reader` vs `writer`), path sandboxing, and `activity.jsonl` logging happen silently on the server.
+- **Lightweight AI habits (any number of AIs):**
+  - `board_read` when starting or resuming a session.
+  - `lock_acquire` / `lock_release` only when mutating a shared live resource.
+  - `board_post` only at **handoffs, blockers, or finished milestones** (backed by file paths, commits, or test results).
+
+---
+
+## Platform Support Matrix *(Remote/Cross-Device Configs Untested)*
+
+> [!NOTE]
+> **Verified Scope:** Local `stdio`, local `Streamable HTTP` (`127.0.0.1`, two-client interoperability verified), core coordination tools (`session_bootstrap`, `board_*`, `lock_*`, `activity_tail`), `TcpJsonAdapter`, `StdioProxyAdapter`, `backends.json` (`--backends`), and `26` passing `pytest` tests (`mcp>=1.2.0,<2`).
+> **Planned / Unverified:** HTTP transport-level Bearer/OAuth middleware and cross-device / remote HTTPS tunnel setups.
+
+| Platform | `stdio` (Local Subprocess) | `Streamable HTTP` (URL) | Recommended Setup |
+| :--- | :--- | :--- | :--- |
+| **Antigravity** | Native | Supported | `stdio` or `http://127.0.0.1:8765/mcp` |
+| **Cursor** | Native (`mcp.json`) | Native (`mcp.json`) | `stdio` or `http://127.0.0.1:8765/mcp` |
+| **Claude Desktop** | Native (`claude_desktop_config.json`) | Via `stdio` bridge / remote Connector | `stdio` (`collab-mcp --workspace ...`) |
+| **ChatGPT (Web/Desktop)** | Not native | Native (HTTPS + OAuth/Bearer) | HTTPS reverse tunnel + strict RBAC |
+| **CLI / Local LLM UIs** (Claude Code, Gemini CLI, Cline, Open WebUI, n8n) | Native (most) | Native (most) | `stdio` locally or `Streamable HTTP` |
+
+---
+
+## How to Implement & Run on Your Device
+
+### Prerequisites
+- **Python 3.11+** (tested on Python 3.14.7)
+- **Git**
+
+### 1. Clone & Install
+```bash
+git clone https://github.com/manjunath-27-idea/collab-mcp.git
+cd collab-mcp
+python -m venv .venv
+# Windows PowerShell:
+.\.venv\Scripts\Activate.ps1
+# macOS / Linux:
+# source .venv/bin/activate
+
+pip install -e ".[dev]"
+```
+
+### 2. Run the Test Suite
+```bash
+python -m pytest -v
+```
+
+### 3. Configure Client Roles (Optional for Localhost, Required for Multi-Client RBAC)
+Copy `config/clients.example.json` to `config/clients.json` and replace the placeholder tokens:
+```json
+{
+  "clients": {
+    "antigravity": { "role": "writer", "token": "your-strong-writer-token" },
+    "claude":      { "role": "reader", "token": "your-strong-reader-token" },
+    "cursor":      { "role": "reader", "token": "your-strong-reader-token" },
+    "chatgpt":     { "role": "reader", "token": "your-strong-reader-token" }
+  }
+}
+```
+
+### 4. Start the Server
+
+**Mode A — Local `stdio` (for Antigravity, Claude Desktop, Cursor on the same PC):**
+```bash
+collab-mcp --workspace /path/to/your/project --config /path/to/clients.json --backends /path/to/backends.json --transport stdio
+```
+
+**Mode B — Local `Streamable HTTP` (shared hub for multiple local clients on `127.0.0.1`):**
+```bash
+collab-mcp --workspace /path/to/your/project --config /path/to/clients.json --backends /path/to/backends.json --transport streamable-http --host 127.0.0.1 --port 8765
+```
+
+### 5. Remote / Cross-Device Access *(Planned — Out of Scope for Local v0.1)*
+- Remote/cross-device setups (LAN via Tailscale/WireGuard/SSH or cloud HTTPS reverse tunnels with HTTP Bearer/OAuth middleware) are **planned and unverified** in v0.1. Keep `collab-mcp` bound to `127.0.0.1` for local use.
+
+---
+
+## Repository Structure & Roadmap
+
+```text
+collab-mcp/
+├── README.md
+├── MULTI_PLATFORM_MCP_GUIDE.md         # Platform transport research & setup
+├── TUNNEL_ARCHITECTURE_AND_SECURITY.md # Visual Mermaid architecture & security
+├── IMPLEMENTATION_PLAN.md              # 3-phase build plan & device matrix
+├── discussion.txt                      # Project discussion board
+├── pyproject.toml
+├── config/clients.example.json
+├── src/collab_mcp/
+│   ├── board.py                        # Thread-safe discussion.txt board
+│   ├── locks.py                        # Single-writer TTL lease manager
+│   ├── audit.py                        # activity.jsonl + activity.log logger
+│   ├── security.py                     # RBAC, token check, path sandbox
+│   ├── server.py                       # FastMCP server (stdio + streamable-http)
+│   └── adapters/tcp_json.py            # Serialized TCP JSON backend adapter
+└── tests/test_collab_mcp.py            # Unit test suite
+```
+
+- **Phase 1 (Complete):** Core `board_*`, `lock_*`, `activity_tail` MCP tools, RBAC, path sandbox, and unit/tool-level tests.
+- **Phase 2 (Complete):** `BackendAdapter`, `TcpJsonAdapter`, `StdioProxyAdapter`, `backends.json` (`--backends`) CLI loader, TOCTOU-safe writer lease guards, and manifest schema verification.
+- **Phase 3 Slice 1 (Complete):** Local `Streamable HTTP` (`127.0.0.1`) two-client interoperability verified end-to-end across repeated rounds.
+- **Phase 3 Slice 2 (Planned):** HTTP Bearer auth middleware + cross-device / remote HTTPS tunnel verification.

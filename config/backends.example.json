@@ -1,0 +1,35 @@
+{
+  "backends": [
+    {
+      "type": "tcp_json",
+      "host": "127.0.0.1",
+      "port": 9876,
+      "timeout": 30.0,
+      "tools": [
+        {
+          "name": "get_scene_info",
+          "description": "Inspect the active Blender scene (read-only).",
+          "kind": "READ_ONLY",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "limit": { "type": "integer", "default": 20 }
+            }
+          }
+        },
+        {
+          "name": "execute_code",
+          "description": "Execute Blender Python code (requires active writer lease).",
+          "kind": "MUTATING",
+          "input_schema": {
+            "type": "object",
+            "properties": {
+              "code": { "type": "string" }
+            },
+            "required": ["code"]
+          }
+        }
+      ]
+    }
+  ]
+}
