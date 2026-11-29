@@ -8,14 +8,9 @@ BACKENDS="${4:-}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(dirname "$SCRIPT_DIR")"
-PYTHON_EXE="python3"
-if [[ -x "$REPO_ROOT/.venv/bin/python" ]]; then
-  PYTHON_EXE="$REPO_ROOT/.venv/bin/python"
-fi
-
 export PYTHONPATH="$REPO_ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
 
-ARGS=(-m collab_mcp.server --workspace "$WORKSPACE" --transport streamable-http --host 127.0.0.1 --port "$PORT")
+ARGS=(--workspace "$WORKSPACE" --transport streamable-http --host 127.0.0.1 --port "$PORT")
 if [[ -n "$CONFIG" ]]; then
   ARGS+=(--config "$CONFIG")
 else
@@ -26,4 +21,14 @@ if [[ -n "$BACKENDS" ]]; then
 fi
 
 echo "Starting collab-mcp on http://127.0.0.1:${PORT}/mcp"
-exec "$PYTHON_EXE" "${ARGS[@]}"
+
+if [[ -x "$REPO_ROOT/.venv/bin/python" ]]; then
+  exec "$REPO_ROOT/.venv/bin/python" -m collab_mcp.server "${ARGS[@]}"
+elif command -v uv >/dev/null 2>&1; then
+  exec uv run --project "$REPO_ROOT" collab-mcp "${ARGS[@]}"
+elif command -v python3 >/dev/null 2>&1 && python3 -c "import sys, mcp; sys.exit(0 if sys.version_info >= (3, 11) else 1)" 2>/dev/null; then
+  exec python3 -m collab_mcp.server "${ARGS[@]}"
+else
+  echo "Error: Python 3.11+ with 'pip install -e .' (or 'uv') is required. See README.md." >&2
+  exit 1
+fi
