@@ -108,9 +108,9 @@ flowchart TD
     S1["Layer 1: Network Binding<br/>Bind 127.0.0.1 only (never 0.0.0.0 without TLS + Auth)"]
     S2["Layer 2: Transport Encryption<br/>TLS 1.3 (HTTPS Tunnel) or WireGuard / Tailscale / SSH"]
     S3["Layer 3: Client Authentication<br/>OAuth 2.1 (PKCE) or Per-Client Bearer Token"]
-    S4["Layer 4: Role-Based Access Control (RBAC)<br/>reader (inspect/QA only) vs writer (mutating tools)"]
-    S5["Layer 5: Concurrency & Path Sandbox<br/>Single-Writer Lease (TTL) + Workspace Root Jail"]
-    S6["Layer 6: Immutable Audit Trail<br/>Every call logged with timestamp, client ID, tool, & status"]
+    S4["Layer 4: Role-Based Access Control (RBAC)<br/>reader / writer / admin roles"]
+    S5["Layer 5: Cross-Process Lock + Taint Guard<br/>Bounded TTL (<= 3600s) + Admin Reset"]
+    S6["Layer 6: Append-Only Local Audit<br/>activity.jsonl (skips corrupt lines)"]
 
     S1 --> S2 --> S3 --> S4 --> S5 --> S6
 ```

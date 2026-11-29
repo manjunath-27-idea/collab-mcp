@@ -1,5 +1,9 @@
 {
   "clients": {
+    "human_admin": {
+      "role": "admin",
+      "token": "replace-with-admin-token"
+    },
     "antigravity": {
       "role": "writer",
       "token": "replace-with-antigravity-token"

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-Role = Literal["reader", "writer"]
+Role = Literal["reader", "writer", "admin"]
 
 
 @dataclass(frozen=True)
@@ -45,7 +45,7 @@ class SecurityPolicy:
             if not isinstance(info, dict):
                 raise ValueError(f"Invalid client entry for {cid!r}")
             role = info.get("role", "reader")
-            if role not in ("reader", "writer"):
+            if role not in ("reader", "writer", "admin"):
                 raise ValueError(f"Invalid role {role!r} for client {cid!r}")
             token = info.get("token", "")
             if not isinstance(token, str) or not token.strip():
@@ -66,10 +66,17 @@ class SecurityPolicy:
         return ClientIdentity(client_id=cid, role=role)
 
     def require_writer(self, client_id: str, token: str | None = None) -> ClientIdentity:
-        """Ensure the caller is authenticated with the `writer` role."""
+        """Ensure the caller is authenticated with the `writer` or `admin` role."""
         identity = self.authenticate(client_id, token)
-        if identity.role != "writer":
+        if identity.role not in ("writer", "admin"):
             raise PermissionError(f"Client {identity.client_id!r} has role {identity.role!r}; writer required")
+        return identity
+
+    def require_admin(self, client_id: str, token: str | None = None) -> ClientIdentity:
+        """Ensure the caller is authenticated with the `admin` role."""
+        identity = self.authenticate(client_id, token)
+        if identity.role != "admin":
+            raise PermissionError(f"Client {identity.client_id!r} has role {identity.role!r}; admin required")
         return identity
 
     def resolve_safe_path(self, relative_path: str) -> Path:

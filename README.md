@@ -86,7 +86,7 @@ flowchart LR
 ## Platform Support Matrix *(Remote/Cross-Device Configs Untested)*
 
 > [!NOTE]
-> **Verified Scope:** Local `stdio`, local `Streamable HTTP` (`127.0.0.1`, two-client interoperability verified), core coordination tools (`session_bootstrap`, `board_*`, `lock_*`, `activity_tail`), `TcpJsonAdapter`, `StdioProxyAdapter`, `backends.json` (`--backends`), and `26` passing `pytest` tests (`mcp>=1.2.0,<2`).
+> **Verified Scope:** Local `stdio`, local `Streamable HTTP` (`127.0.0.1`, two-client interoperability verified), core coordination tools (`session_bootstrap`, `board_*`, `lock_*`, `activity_tail`), cross-process `.collab_lock.json` lock, `TcpJsonAdapter`, `StdioProxyAdapter`, `backends.json` (`--backends`), and `30` passing `pytest` tests (`mcp>=1.2.0,<2`).
 > **Planned / Unverified:** HTTP transport-level Bearer/OAuth middleware and cross-device / remote HTTPS tunnel setups.
 
 | Platform | `stdio` (Local Subprocess) | `Streamable HTTP` (URL) | Recommended Setup |

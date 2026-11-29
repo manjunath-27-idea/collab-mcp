@@ -109,7 +109,7 @@ def build_server(
 ) -> FastMCP:
     """Construct and configure the Collab MCP FastMCP instance."""
     board = DiscussionBoard(workspace_root / "discussion.txt")
-    locks = lock_manager or WriterLockManager()
+    locks = lock_manager or WriterLockManager(lock_file=workspace_root / ".collab_lock.json")
     audit = AuditLogger(workspace_root)
     policy = (
         SecurityPolicy.from_config_file(workspace_root, config_path)
@@ -122,8 +122,10 @@ def build_server(
     mcp = FastMCP("collab-mcp")
 
     @mcp.tool()
-    def board_read(tail: int = 50, client: str = "unknown") -> str:
+    def board_read(tail: int = 50, client: str = "unknown", token: str = "") -> str:
         """Read the latest complete entries (at least `tail` lines) from discussion.txt."""
+        if policy.auth_enabled:
+            policy.authenticate(client, token or None)
         res = board.read_tail(tail=tail)
         audit.record(client=client, tool="board_read", status="ok", detail=f"tail={tail}")
         return res
@@ -175,10 +177,10 @@ def build_server(
 
     @mcp.tool()
     def lock_admin_reset(agent: str, token: str = "") -> dict:
-        """Clear a tainted writer lock after verifying backend safety (requires writer role when configured)."""
+        """Clear a tainted writer lock after verifying backend safety (requires admin role when configured)."""
         try:
             if policy.auth_enabled:
-                policy.require_writer(agent, token or None)
+                policy.require_admin(agent, token or None)
             res = locks.admin_reset()
             audit.record(client=agent, tool="lock_admin_reset", status="ok" if res["reset"] else "denied")
             return res
@@ -197,8 +199,15 @@ def build_server(
         return audit.tail(limit=limit, client=client)
 
     @mcp.tool()
-    def session_bootstrap(agent: str = "unknown", tail: int = 20, activity_limit: int = 10) -> dict[str, Any]:
+    def session_bootstrap(
+        agent: str = "unknown",
+        tail: int = 20,
+        activity_limit: int = 10,
+        token: str = "",
+    ) -> dict[str, Any]:
         """One-call recovery snapshot for new/resumed AI sessions: goal/rules, lock status, board tail, and recent activity."""
+        if policy.auth_enabled:
+            policy.authenticate(agent, token or None)
         rules_file = workspace_root / "RULES.md"
         has_rules = rules_file.exists()
         board_tail = board.read_tail(tail=tail)
@@ -233,11 +242,11 @@ def build_server(
         registered_names.add(spec.name)
 
         is_mutating = spec.kind == "MUTATING"
-        sig = _build_tool_signature(spec.input_schema, include_token=is_mutating)
+        sig = _build_tool_signature(spec.input_schema, include_token=True)
 
         def _dispatch(**kwargs: Any) -> dict[str, Any]:
             agent = str(kwargs.pop("agent", "unknown"))
-            token = str(kwargs.pop("token", "")) if is_mutating else ""
+            token = str(kwargs.pop("token", ""))
             backend_args = {k: v for k, v in kwargs.items() if v is not None}
 
             if is_mutating:
@@ -253,22 +262,25 @@ def build_server(
                         result = adapter.call_tool(spec.name, backend_args)
                     audit.record(client=agent, tool=spec.name, status="ok", detail="mutating")
                     return result
-                except TimeoutError as exc:
-                    if not getattr(adapter, "terminates_on_timeout", False):
-                        locks.mark_tainted(f"{spec.name} timed out for {agent}")
-                    audit.record(client=agent, tool=spec.name, status="error", detail=str(exc))
-                    return {"status": "error", "error": str(exc)}
                 except Exception as exc:
+                    # Any unconfirmed failure/drop/timeout during a mutation taints the lock
+                    # until an admin verifies the backend and runs lock_admin_reset.
+                    locks.mark_tainted(f"{spec.name} unconfirmed failure for {agent}: {exc}")
                     audit.record(client=agent, tool=spec.name, status="error", detail=str(exc))
                     return {"status": "error", "error": str(exc)}
                 finally:
                     locks.end_mutation()
 
             try:
+                if policy.auth_enabled:
+                    policy.authenticate(agent, token or None)
                 with dispatch_lock:
                     result = adapter.call_tool(spec.name, backend_args)
                 audit.record(client=agent, tool=spec.name, status="ok", detail="read_only")
                 return result
+            except PermissionError as exc:
+                audit.record(client=agent, tool=spec.name, status="forbidden", detail=str(exc))
+                return {"status": "error", "error": str(exc)}
             except Exception as exc:
                 audit.record(client=agent, tool=spec.name, status="error", detail=str(exc))
                 return {"status": "error", "error": str(exc)}

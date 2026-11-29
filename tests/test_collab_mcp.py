@@ -140,7 +140,7 @@ def test_build_server_registered_tools_end_to_end(tmp_path: Path) -> None:
             "board_receipt",
             {"agent": "chatgpt", "msg_id": "M-010", "token": "tok-c"},
         )
-        read_res = await server.call_tool("board_read", {"tail": 10, "client": "chatgpt"})
+        read_res = await server.call_tool("board_read", {"tail": 10, "client": "chatgpt", "token": "tok-c"})
         assert "M-010" in str(read_res)
 
         denied = await server.call_tool(
@@ -776,8 +776,12 @@ if __name__ == "__main__":
             assert "timed out" in res["error"]
             assert not proxy.is_alive()
 
-            # Lease pin was released only after child session terminated; claude can acquire if antigravity releases.
+            # Timed-out stdio mutation now also taints the lock until admin reset
             await server.call_tool("lock_release", {"agent": "antigravity"})
+            acq_blocked = _extract_dict(await server.call_tool("lock_acquire", {"agent": "claude", "ttl_seconds": 10}))
+            assert acq_blocked["granted"] is False
+            rst = _extract_dict(await server.call_tool("lock_admin_reset", {"agent": "admin"}))
+            assert rst["reset"] is True
             acq = _extract_dict(await server.call_tool("lock_acquire", {"agent": "claude", "ttl_seconds": 10}))
             assert acq["granted"] is True
 
@@ -1295,3 +1299,138 @@ def test_corrupt_audit_line_skipped_safely(tmp_path: Path) -> None:
     items = audit.tail(limit=10)
     assert len(items) == 2
     assert [i["client"] for i in items] == ["antigravity", "claude"]
+
+
+def test_writer_cannot_steal_healthy_lock_via_admin_reset(tmp_path: Path) -> None:
+    import asyncio
+    from collab_mcp.server import build_server
+
+    cfg = tmp_path / "clients.json"
+    cfg.write_text(
+        json.dumps(
+            {
+                "clients": {
+                    "human_admin": {"role": "admin", "token": "adm-tok"},
+                    "writer_a": {"role": "writer", "token": "a-tok"},
+                    "writer_b": {"role": "writer", "token": "b-tok"},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    server = build_server(workspace_root=tmp_path, config_path=cfg)
+
+    async def check_admin_boundary() -> None:
+        assert _extract_dict(await server.call_tool("lock_acquire", {"agent": "writer_a", "token": "a-tok"}))["granted"] is True
+
+        # Writer B cannot call lock_admin_reset to steal Writer A's healthy lock
+        steal = _extract_dict(await server.call_tool("lock_admin_reset", {"agent": "writer_b", "token": "b-tok"}))
+        assert steal["reset"] is False
+        assert "admin required" in steal["reason"]
+
+        # Even admin cannot reset a healthy (untainted) lock
+        healthy_reset = _extract_dict(
+            await server.call_tool("lock_admin_reset", {"agent": "human_admin", "token": "adm-tok"})
+        )
+        assert healthy_reset["reset"] is False
+        assert "not tainted" in healthy_reset["reason"]
+        assert _extract_dict(await server.call_tool("lock_status", {}))["holder"] == "WRITER_A"
+
+    asyncio.run(check_admin_boundary())
+
+
+def test_dropped_connection_on_mutation_taints_lock(tmp_path: Path) -> None:
+    import asyncio
+    import socket
+    import threading
+    from collab_mcp.adapters.base import ToolSpec
+    from collab_mcp.adapters.tcp_json import TcpJsonAdapter
+    from collab_mcp.server import build_server
+
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+
+    def drop_immediately() -> None:
+        conn, _ = srv.accept()
+        with conn:
+            conn.recv(4096)
+            # Close without sending any response (simulates dropped connection mid-mutation)
+        srv.close()
+
+    th = threading.Thread(target=drop_immediately, daemon=True)
+    th.start()
+
+    adapter = TcpJsonAdapter(
+        port=port,
+        timeout=1.0,
+        tools=[ToolSpec(name="tcp_drop_mut", description="Drop TCP mut", kind="MUTATING")],
+    )
+    server = build_server(workspace_root=tmp_path, adapters=[adapter])
+
+    async def run_drop() -> None:
+        await server.call_tool("lock_acquire", {"agent": "writer_a", "ttl_seconds": 30})
+        res = _extract_dict(await server.call_tool("tcp_drop_mut", {"agent": "writer_a"}))
+        assert res["status"] == "error"
+
+        await server.call_tool("lock_release", {"agent": "writer_a"})
+        assert _extract_dict(await server.call_tool("lock_status", {}))["tainted"] is True
+        assert _extract_dict(await server.call_tool("lock_acquire", {"agent": "writer_b"}))["granted"] is False
+
+    asyncio.run(run_drop())
+    th.join(timeout=2.0)
+
+
+def test_separate_server_instances_share_workspace_lock(tmp_path: Path) -> None:
+    import asyncio
+    from collab_mcp.server import build_server
+
+    server_1 = build_server(workspace_root=tmp_path)
+    server_2 = build_server(workspace_root=tmp_path)
+
+    async def run_two_instances() -> None:
+        acq1 = _extract_dict(await server_1.call_tool("lock_acquire", {"agent": "agent_1", "ttl_seconds": 30}))
+        assert acq1["granted"] is True
+
+        # Second independent server instance on same workspace must see agent_1's lock and deny agent_2
+        acq2 = _extract_dict(await server_2.call_tool("lock_acquire", {"agent": "agent_2", "ttl_seconds": 30}))
+        assert acq2["granted"] is False
+        assert acq2["holder"] == "AGENT_1"
+
+    asyncio.run(run_two_instances())
+
+
+def test_read_calls_require_auth_when_config_enabled(tmp_path: Path) -> None:
+    import asyncio
+    from collab_mcp.adapters.base import ToolSpec
+    from collab_mcp.server import build_server
+
+    cfg = tmp_path / "clients.json"
+    cfg.write_text(
+        json.dumps({"clients": {"writer_a": {"role": "writer", "token": "a-tok"}}}),
+        encoding="utf-8",
+    )
+
+    class DummyReadAdapter:
+        def list_tools(self) -> list[ToolSpec]:
+            return [ToolSpec(name="read_x", description="Read", kind="READ_ONLY")]
+
+        def call_tool(self, name: str, arguments: dict) -> dict:
+            return {"ok": True}
+
+    server = build_server(workspace_root=tmp_path, config_path=cfg, adapters=[DummyReadAdapter()])
+
+    async def check_reads() -> None:
+        with pytest.raises(Exception):
+            await server.call_tool("board_read", {"tail": 5, "client": "writer_a"})
+        with pytest.raises(Exception):
+            await server.call_tool("session_bootstrap", {"agent": "writer_a"})
+        ro_fail = _extract_dict(await server.call_tool("read_x", {"agent": "writer_a"}))
+        assert ro_fail["status"] == "error"
+
+        # Valid token succeeds
+        ro_ok = _extract_dict(await server.call_tool("read_x", {"agent": "writer_a", "token": "a-tok"}))
+        assert ro_ok["ok"] is True
+
+    asyncio.run(check_reads())
