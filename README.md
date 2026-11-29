@@ -152,6 +152,18 @@ collab-mcp --workspace /path/to/your/project --config /path/to/clients.json --ba
 collab-mcp --workspace /path/to/your/project --config /path/to/clients.json --backends /path/to/backends.json --transport streamable-http --host 127.0.0.1 --port 8765
 ```
 
+Or use the included launcher scripts (defaults to `--allow-unauthenticated` on `127.0.0.1:8765` unless `-Config` is passed):
+```powershell
+# Windows PowerShell
+.\scripts\start_collab.ps1 -Workspace "C:\path\to\your\project"
+```
+```bash
+# macOS / Linux
+./scripts/start_collab.sh /path/to/your/project
+```
+
+*(See [`AGENTS.md`](./AGENTS.md) for universal AI instructions you can reuse across any MCP-compatible client.)*
+
 ### 5. Remote / Cross-Device Access *(Planned — Out of Scope for Local v0.1)*
 - Remote/cross-device setups (LAN via Tailscale/WireGuard/SSH or cloud HTTPS reverse tunnels with HTTP Bearer/OAuth middleware) are **planned and unverified** in v0.1. Keep `collab-mcp` bound to `127.0.0.1` for local use.
 
@@ -162,10 +174,14 @@ collab-mcp --workspace /path/to/your/project --config /path/to/clients.json --ba
 ```text
 collab-mcp/
 ├── README.md
+├── AGENTS.md                           # Universal AI client instructions
+├── RULES.md                            # Project goal & coordination protocols
 ├── MULTI_PLATFORM_MCP_GUIDE.md         # Platform transport research & setup
 ├── TUNNEL_ARCHITECTURE_AND_SECURITY.md # Visual Mermaid architecture & security
 ├── IMPLEMENTATION_PLAN.md              # 3-phase build plan & device matrix
-├── discussion.txt                      # Project discussion board
+├── scripts/
+│   ├── start_collab.ps1                # Windows 1-click HTTP hub launcher
+│   └── start_collab.sh                 # macOS/Linux HTTP hub launcher
 ├── pyproject.toml
 ├── config/clients.example.json
 ├── src/collab_mcp/
