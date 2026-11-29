@@ -163,7 +163,10 @@ def test_build_server_registered_tools_end_to_end(tmp_path: Path) -> None:
         released = await server.call_tool("lock_release", {"agent": "antigravity", "token": "tok-a"})
         assert json.loads(released[0].text)["released"] is True
 
-        audit_res = await server.call_tool("activity_tail", {"limit": 10})
+        audit_res = await server.call_tool(
+            "activity_tail",
+            {"limit": 10, "caller": "chatgpt", "token": "tok-c"},
+        )
         # lock_status is intentionally not logged; board_post, board_receipt, board_read, lock_acquire(x2), lock_release = 6
         assert "lock_status" not in str(audit_res)
         assert "board_post" in str(audit_res)
@@ -1426,6 +1429,8 @@ def test_read_calls_require_auth_when_config_enabled(tmp_path: Path) -> None:
             await server.call_tool("board_read", {"tail": 5, "client": "writer_a"})
         with pytest.raises(Exception):
             await server.call_tool("session_bootstrap", {"agent": "writer_a"})
+        with pytest.raises(Exception):
+            await server.call_tool("activity_tail", {"limit": 5, "caller": "writer_a"})
         ro_fail = _extract_dict(await server.call_tool("read_x", {"agent": "writer_a"}))
         assert ro_fail["status"] == "error"
 
@@ -1434,3 +1439,96 @@ def test_read_calls_require_auth_when_config_enabled(tmp_path: Path) -> None:
         assert ro_ok["ok"] is True
 
     asyncio.run(check_reads())
+
+
+def test_dead_writer_pid_during_mutation_taints_lock_and_allows_admin_reset(tmp_path: Path) -> None:
+    lock_file = tmp_path / ".collab_lock.json"
+    alive = [True]
+    locks = WriterLockManager(lock_file=lock_file, pid_alive_fn=lambda pid: alive[0])
+
+    assert locks.acquire("crashed_writer", ttl_seconds=60)["granted"] is True
+    locks.begin_mutation("crashed_writer")
+    assert locks.status()["in_flight"] == 1
+
+    # Simulate the writer server process crashing mid-mutation
+    alive[0] = False
+    st = locks.status()
+    assert st["in_flight"] == 0
+    assert st["tainted"] is True
+    assert "exited during in-flight mutation" in st["taint_reason"]
+
+    # New writer cannot acquire until admin resets
+    assert locks.acquire("next_writer", ttl_seconds=60)["granted"] is False
+    assert locks.admin_reset()["reset"] is True
+    assert locks.acquire("next_writer", ttl_seconds=60)["granted"] is True
+
+
+def test_corrupt_or_empty_lock_file_fails_closed_and_admin_reset_recovers(tmp_path: Path) -> None:
+    lock_file = tmp_path / ".collab_lock.json"
+    lock_file.write_text("", encoding="utf-8")  # Empty/damaged lock file
+
+    locks = WriterLockManager(lock_file=lock_file)
+    st = locks.status()
+    assert st["tainted"] is True
+    assert "Corrupt or unreadable" in st["taint_reason"]
+    assert locks.acquire("writer_a", ttl_seconds=30)["granted"] is False
+
+    # Admin reset recovers cleanly and writes valid atomic JSON
+    rst = locks.admin_reset()
+    assert rst["reset"] is True
+    assert rst["tainted"] is False
+    assert locks.acquire("writer_a", ttl_seconds=30)["granted"] is True
+
+
+def test_connection_refused_on_mutation_does_not_taint_lock(tmp_path: Path) -> None:
+    import asyncio
+    import socket
+    from collab_mcp.adapters.base import ToolSpec
+    from collab_mcp.adapters.tcp_json import TcpJsonAdapter
+    from collab_mcp.server import build_server
+
+    # Reserve and immediately close an ephemeral port so connect() fails with ConnectionRefusedError
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.bind(("127.0.0.1", 0))
+    dead_port = probe.getsockname()[1]
+    probe.close()
+
+    adapter = TcpJsonAdapter(
+        port=dead_port,
+        timeout=5.0,
+        tools=[ToolSpec(name="tcp_mut", description="Mut", kind="MUTATING")],
+    )
+    server = build_server(workspace_root=tmp_path, adapters=[adapter])
+
+    async def check_refused() -> None:
+        await server.call_tool("lock_acquire", {"agent": "writer_a", "ttl_seconds": 30})
+        res = _extract_dict(await server.call_tool("tcp_mut", {"agent": "writer_a"}))
+        assert res["status"] == "error"
+        assert _extract_dict(await server.call_tool("lock_status", {}))["tainted"] is False
+
+    asyncio.run(check_refused())
+
+
+def test_cli_admin_reset_recovers_tainted_lock(tmp_path: Path) -> None:
+    import os
+    import subprocess
+    import sys
+
+    locks = WriterLockManager(lock_file=tmp_path / ".collab_lock.json")
+    locks.mark_tainted("simulated timeout")
+    assert locks.status()["tainted"] is True
+
+    repo_src = str(Path(__file__).resolve().parents[1] / "src")
+    env = os.environ.copy()
+    env["PYTHONPATH"] = repo_src + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+
+    res = subprocess.run(
+        [sys.executable, "-m", "collab_mcp.server", "--workspace", str(tmp_path), "--admin-reset"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert res.returncode == 0
+    assert json.loads(res.stdout)["reset"] is True
+    assert locks.status()["tainted"] is False

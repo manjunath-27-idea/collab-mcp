@@ -194,8 +194,15 @@ def build_server(
         return locks.status()
 
     @mcp.tool()
-    def activity_tail(limit: int = 30, client: str | None = None) -> list[dict]:
+    def activity_tail(
+        limit: int = 30,
+        client: str | None = None,
+        caller: str = "unknown",
+        token: str = "",
+    ) -> list[dict]:
         """Return the most recent cross-agent audit entries (`board_*`, `lock_*`, backend calls)."""
+        if policy.auth_enabled:
+            policy.authenticate(caller, token or None)
         return audit.tail(limit=limit, client=client)
 
     @mcp.tool()
@@ -262,6 +269,10 @@ def build_server(
                         result = adapter.call_tool(spec.name, backend_args)
                     audit.record(client=agent, tool=spec.name, status="ok", detail="mutating")
                     return result
+                except ConnectionRefusedError as exc:
+                    # Backend was unreachable before any mutation could be sent; do not taint lock.
+                    audit.record(client=agent, tool=spec.name, status="error", detail=str(exc))
+                    return {"status": "error", "error": str(exc)}
                 except Exception as exc:
                     # Any unconfirmed failure/drop/timeout during a mutation taints the lock
                     # until an admin verifies the backend and runs lock_admin_reset.
@@ -333,7 +344,19 @@ def main() -> None:
     )
     parser.add_argument("--host", default="127.0.0.1", help="HTTP bind host (loopback only)")
     parser.add_argument("--port", type=int, default=8765, help="HTTP bind port (default: 8765)")
+    parser.add_argument(
+        "--admin-reset",
+        action="store_true",
+        help="Locally clear a tainted writer lock in --workspace and exit (no AI chat token needed)",
+    )
     args = parser.parse_args()
+
+    if args.admin_reset:
+        import json as _json
+
+        locks = WriterLockManager(lock_file=args.workspace.resolve() / ".collab_lock.json")
+        print(_json.dumps(locks.admin_reset(), indent=2))
+        return
 
     if args.config is None and not args.allow_unauthenticated:
         parser.error("--config is required unless --allow-unauthenticated is explicitly set")

@@ -21,3 +21,6 @@ Thumbs.db
 dist/
 build/
 discussion.txt
+.collab_lock.json
+.collab_lock.flock
+.collab_lock.tmp

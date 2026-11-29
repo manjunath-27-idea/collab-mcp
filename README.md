@@ -75,9 +75,13 @@ flowchart LR
 ## Rules & Lightweight Coordination
 
 `collab-mcp` keeps coordination minimal so advanced AIs stay fast:
-- **Enforced automatically in code:** Mutex lock + TTL auto-expiry, RBAC (`reader` vs `writer`), path sandboxing, and `activity.jsonl` logging happen silently on the server.
+- **Enforced automatically in code:** Cross-process mutex lock + bounded TTL (`<= 3600s`), uncertain-failure tainting, token-verified RBAC (`reader` / `writer` / `admin`), and `activity.jsonl` logging happen on the server.
+- **Recovering a tainted lock locally:** If a backend times out, drops a connection, or a writer process crashes mid-mutation, writes are blocked (`tainted: true`) until a human verifies the backend is safe and runs:
+  ```bash
+  collab-mcp --workspace /path/to/your/project --admin-reset
+  ```
 - **Lightweight AI habits (any number of AIs):**
-  - `board_read` when starting or resuming a session.
+  - `session_bootstrap` (or `board_read`) when starting or resuming a session.
   - `lock_acquire` / `lock_release` only when mutating a shared live resource.
   - `board_post` only at **handoffs, blockers, or finished milestones** (backed by file paths, commits, or test results).
 
@@ -86,7 +90,7 @@ flowchart LR
 ## Platform Support Matrix *(Remote/Cross-Device Configs Untested)*
 
 > [!NOTE]
-> **Verified Scope:** Local `stdio`, local `Streamable HTTP` (`127.0.0.1`, two-client interoperability verified), core coordination tools (`session_bootstrap`, `board_*`, `lock_*`, `activity_tail`), cross-process `.collab_lock.json` lock, `TcpJsonAdapter`, `StdioProxyAdapter`, `backends.json` (`--backends`), and `30` passing `pytest` tests (`mcp>=1.2.0,<2`).
+> **Verified Scope:** Local `stdio`, local `Streamable HTTP` (`127.0.0.1`, two-client interoperability verified), core coordination tools (`session_bootstrap`, `board_*`, `lock_*`, `activity_tail`), atomic cross-process `.collab_lock.json` lock, `TcpJsonAdapter`, `StdioProxyAdapter`, `backends.json` (`--backends`), and `34` passing `pytest` tests (`mcp>=1.2.0,<2`).
 > **Planned / Unverified:** HTTP transport-level Bearer/OAuth middleware and cross-device / remote HTTPS tunnel setups.
 
 | Platform | `stdio` (Local Subprocess) | `Streamable HTTP` (URL) | Recommended Setup |

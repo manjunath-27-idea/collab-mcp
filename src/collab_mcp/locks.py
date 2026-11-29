@@ -1,4 +1,4 @@
-"""Single-writer mutex, TTL lease manager, cross-process lockfile, and taint guard."""
+"""Single-writer mutex, TTL lease manager, atomic cross-process lockfile, and taint guard."""
 
 from __future__ import annotations
 
@@ -12,6 +12,35 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 MAX_TTL_SECONDS = 3600
+
+
+def _is_pid_alive(pid: int) -> bool:
+    """Return True if an OS process with `pid` is currently running."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return exit_code.value == STILL_ACTIVE
+            return False
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
 
 
 @contextmanager
@@ -41,7 +70,7 @@ def _cross_process_flock(mutex_path: Path) -> Iterator[None]:
             try:
                 yield
             finally:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX if False else fcntl.LOCK_UN)
 
 
 @dataclass
@@ -52,6 +81,7 @@ class LockState:
     acquired_at: float | None = None
     expires_at: float | None = None
     in_flight: int = 0
+    owner_pid: int | None = None
     release_pending: bool = False
     tainted: bool = False
     taint_reason: str | None = None
@@ -62,6 +92,7 @@ class LockState:
                 "locked": False,
                 "holder": None,
                 "in_flight": 0,
+                "owner_pid": None,
                 "remaining_seconds": 0.0,
                 "tainted": self.tainted,
                 "taint_reason": self.taint_reason,
@@ -72,6 +103,7 @@ class LockState:
             "locked": active,
             "holder": self.holder if active else None,
             "in_flight": self.in_flight,
+            "owner_pid": self.owner_pid if active else None,
             "remaining_seconds": remaining,
             "tainted": self.tainted,
             "taint_reason": self.taint_reason,
@@ -79,15 +111,17 @@ class LockState:
 
 
 class WriterLockManager:
-    """Enforces a single active writer (in-process or cross-process via `lock_file`)."""
+    """Enforces a single active writer (in-process or atomic cross-process via `lock_file`)."""
 
     def __init__(
         self,
         clock: Callable[[], float] | None = None,
         lock_file: Path | None = None,
+        pid_alive_fn: Callable[[int], bool] | None = None,
     ) -> None:
         self._lock_file = lock_file
         self._clock = clock or (time.time if lock_file is not None else time.monotonic)
+        self._pid_alive = pid_alive_fn or _is_pid_alive
         self._mutex = threading.Lock()
         self._state = LockState()
 
@@ -100,34 +134,60 @@ class WriterLockManager:
             flock_path = self._lock_file.with_suffix(".flock")
             with _cross_process_flock(flock_path):
                 if self._lock_file.exists():
-                    raw = json.loads(self._lock_file.read_text(encoding="utf-8"))
-                    state = LockState(**raw)
+                    try:
+                        raw = json.loads(self._lock_file.read_text(encoding="utf-8"))
+                        if not isinstance(raw, dict):
+                            raise ValueError("Lock file JSON must be an object")
+                        state = LockState(**raw)
+                    except Exception as exc:
+                        # Fail closed: corrupt/unreadable lockfile taints the lock until admin reset.
+                        state = LockState(
+                            tainted=True,
+                            taint_reason=f"Corrupt or unreadable lock file ({exc.__class__.__name__})",
+                        )
                 else:
                     state = LockState()
-                yield state
-                self._lock_file.write_text(
-                    json.dumps(
-                        {
-                            "holder": state.holder,
-                            "acquired_at": state.acquired_at,
-                            "expires_at": state.expires_at,
-                            "in_flight": state.in_flight,
-                            "release_pending": state.release_pending,
-                            "tainted": state.tainted,
-                            "taint_reason": state.taint_reason,
-                        }
-                    ),
-                    encoding="utf-8",
-                )
 
-    @staticmethod
-    def _clear_if_done(state: LockState, now: float) -> None:
+                yield state
+
+                tmp_path = self._lock_file.with_suffix(".tmp")
+                payload = json.dumps(
+                    {
+                        "holder": state.holder,
+                        "acquired_at": state.acquired_at,
+                        "expires_at": state.expires_at,
+                        "in_flight": state.in_flight,
+                        "owner_pid": state.owner_pid,
+                        "release_pending": state.release_pending,
+                        "tainted": state.tainted,
+                        "taint_reason": state.taint_reason,
+                    }
+                )
+                tmp_path.write_text(payload, encoding="utf-8")
+                os.replace(tmp_path, self._lock_file)
+
+    def _reconcile_state(self, state: LockState, now: float) -> None:
+        """Detect dead owner PIDs during in-flight mutations and clear expired leases."""
+        if state.in_flight > 0 and state.owner_pid is not None:
+            if not self._pid_alive(state.owner_pid):
+                dead_pid = state.owner_pid
+                state.in_flight = 0
+                state.owner_pid = None
+                state.tainted = True
+                state.taint_reason = f"Writer process {dead_pid} exited during in-flight mutation"
+                state.holder = None
+                state.acquired_at = None
+                state.expires_at = None
+                state.release_pending = False
+                return
+
         if state.in_flight > 0 or state.expires_at is None:
             return
         if state.release_pending or now >= state.expires_at:
             state.holder = None
             state.acquired_at = None
             state.expires_at = None
+            state.owner_pid = None
             state.release_pending = False
 
     def acquire(self, agent: str, ttl_seconds: int = 300) -> dict:
@@ -140,7 +200,7 @@ class WriterLockManager:
 
         with self._locked_state() as state:
             now = self._clock()
-            self._clear_if_done(state, now)
+            self._reconcile_state(state, now)
             if state.tainted:
                 return {
                     "granted": False,
@@ -160,11 +220,11 @@ class WriterLockManager:
             return {"granted": True, **state.to_dict(now)}
 
     def begin_mutation(self, agent: str) -> None:
-        """Atomically verify active lease for `agent` and pin it until `end_mutation`."""
+        """Atomically verify active lease for `agent` and pin it with current PID."""
         clean_agent = agent.strip().upper()
         with self._locked_state() as state:
             now = self._clock()
-            self._clear_if_done(state, now)
+            self._reconcile_state(state, now)
             if state.tainted:
                 raise PermissionError(f"Writer lock tainted ({state.taint_reason}); admin reset required")
             if state.holder is None or state.expires_at is None or now >= state.expires_at:
@@ -174,13 +234,16 @@ class WriterLockManager:
             if state.release_pending:
                 raise PermissionError(f"Release pending for {clean_agent}; no new mutations accepted")
             state.in_flight += 1
+            state.owner_pid = os.getpid()
 
     def end_mutation(self) -> None:
         """Release the in-flight mutation pin and clear the lease if released or expired."""
         with self._locked_state() as state:
             if state.in_flight > 0:
                 state.in_flight -= 1
-            self._clear_if_done(state, self._clock())
+            if state.in_flight == 0:
+                state.owner_pid = None
+            self._reconcile_state(state, self._clock())
 
     def mark_tainted(self, reason: str) -> dict:
         """Block all new writes after an uncertain backend failure/timeout until admin reset."""
@@ -194,7 +257,7 @@ class WriterLockManager:
         """Clear a tainted lock only (never clears a healthy active lock)."""
         with self._locked_state() as state:
             now = self._clock()
-            self._clear_if_done(state, now)
+            self._reconcile_state(state, now)
             if not state.tainted:
                 return {
                     "reset": False,
@@ -213,6 +276,7 @@ class WriterLockManager:
             state.holder = None
             state.acquired_at = None
             state.expires_at = None
+            state.owner_pid = None
             return {"reset": True, **state.to_dict(now)}
 
     def release(self, agent: str) -> dict:
@@ -220,7 +284,7 @@ class WriterLockManager:
         clean_agent = agent.strip().upper()
         with self._locked_state() as state:
             now = self._clock()
-            self._clear_if_done(state, now)
+            self._reconcile_state(state, now)
             if state.holder is None:
                 return {"released": True, "reason": "No active lock", **state.to_dict(now)}
             if state.holder != clean_agent:
@@ -240,6 +304,7 @@ class WriterLockManager:
             state.holder = None
             state.acquired_at = None
             state.expires_at = None
+            state.owner_pid = None
             state.release_pending = False
             return {"released": True, **state.to_dict(now)}
 
@@ -247,5 +312,5 @@ class WriterLockManager:
         """Return current writer lock status."""
         with self._locked_state() as state:
             now = self._clock()
-            self._clear_if_done(state, now)
+            self._reconcile_state(state, now)
             return state.to_dict(now)
