@@ -4,6 +4,43 @@
 
 ---
 
+## Quickstart (4 Copy-Paste Steps)
+
+### 1. Download & Install (Once)
+```powershell
+git clone https://github.com/manjunath-27-idea/collab-mcp.git
+cd collab-mcp
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+```
+*(macOS / Linux: `python3 -m venv .venv && ./.venv/bin/pip install -e .`)*
+
+### 2. Start the Server (1 Command)
+Pick your project folder (e.g. `C:\my-project`) and run:
+```powershell
+.\scripts\start_collab.ps1 -Workspace "C:\my-project" -AllowUnauthenticated
+```
+*(macOS / Linux: `./scripts/start_collab.sh /path/to/my-project 8765 --allow-unauthenticated`. For protected mode with roles & tokens, pass a `clients.json` path instead of `-AllowUnauthenticated`.)*
+
+### 3. Connect Your AIs (Once per App)
+Paste this into VS Code (`.mcp.json`), Cursor, Claude Desktop, or Antigravity MCP config:
+```json
+{
+  "mcpServers": {
+    "collab-mcp": {
+      "url": "http://127.0.0.1:8765/mcp"
+    }
+  }
+}
+```
+
+### 4. Copy-Paste This Prompt to Any AI
+```text
+Call session_bootstrap first. If you are editing files or running git, call lock_acquire first and lock_release when done. Post a short summary to board_post when finished.
+```
+
+---
+
 ## Why `collab-mcp` Exists (Research & Prior Art)
 
 ### Related Tools & Standard Transports
