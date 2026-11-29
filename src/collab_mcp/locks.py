@@ -70,7 +70,7 @@ def _cross_process_flock(mutex_path: Path) -> Iterator[None]:
             try:
                 yield
             finally:
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX if False else fcntl.LOCK_UN)
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 @dataclass
@@ -233,6 +233,10 @@ class WriterLockManager:
                 raise PermissionError(f"Writer lock held by {state.holder}, not {clean_agent}")
             if state.release_pending:
                 raise PermissionError(f"Release pending for {clean_agent}; no new mutations accepted")
+            if state.in_flight > 0:
+                raise PermissionError(
+                    f"Mutation already in flight for {state.holder} (pid={state.owner_pid})"
+                )
             state.in_flight += 1
             state.owner_pid = os.getpid()
 

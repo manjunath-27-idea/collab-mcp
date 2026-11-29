@@ -1532,3 +1532,14 @@ def test_cli_admin_reset_recovers_tainted_lock(tmp_path: Path) -> None:
     assert res.returncode == 0
     assert json.loads(res.stdout)["reset"] is True
     assert locks.status()["tainted"] is False
+
+
+def test_concurrent_mutation_same_agent_rejected(tmp_path: Path) -> None:
+    locks = WriterLockManager(lock_file=tmp_path / ".collab_lock.json")
+    assert locks.acquire("writer_a", ttl_seconds=60)["granted"] is True
+    locks.begin_mutation("writer_a")
+    try:
+        with pytest.raises(PermissionError, match="Mutation already in flight"):
+            locks.begin_mutation("writer_a")
+    finally:
+        locks.end_mutation()
