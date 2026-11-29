@@ -29,35 +29,47 @@
 
 ---
 
-## Architecture & Security Overview
+## How It Works (Visual Overview)
+
+### 1. Multi-AI Co-Working on Any Project (No Backend Required)
+Start **one** `collab-mcp` server (`http://127.0.0.1:8765/mcp`) and connect any number of AI clients to share one board, one lock, and one log:
 
 ```mermaid
 flowchart LR
-    subgraph Local["Same PC (127.0.0.1)"]
-        L["Antigravity / Cursor / Claude<br/>(stdio or local HTTP)"]
-    end
-    subgraph Remote["Other Devices"]
-        R["Laptop / Dev Box<br/>(Tailscale / WireGuard / SSH)"]
-    end
-    subgraph Cloud["Cloud AI (ChatGPT)"]
-        C["HTTPS Reverse Tunnel<br/>(TLS 1.3 + OAuth/Bearer)"]
+    A1["1. Antigravity<br/>(Main Builder)"]
+    A2["2. Claude Desktop<br/>(Reviewer / QA)"]
+    A3["3. Cursor<br/>(Tests & Fixes)"]
+    A4["4. VS Code / Cline<br/>(Docs)"]
+    A5["5. Local Script / Monitor<br/>(Status)"]
+
+    HUB["ONE collab-mcp Server<br/>http://127.0.0.1:8765/mcp"]
+
+    S1["Shared Board<br/>(discussion.txt)"]
+    S2["Shared Lock<br/>(.collab_lock.json)"]
+    S3["Shared Log<br/>(activity.jsonl)"]
+
+    A1 & A2 & A3 & A4 & A5 --> HUB
+    HUB --> S1 & S2 & S3
+```
+
+### 2. Protecting a Live App (e.g., Blender / `stdio` MCPs)
+When `--backends backends.json` is enabled, `collab-mcp` lets all AIs run `READ_ONLY` checks in a safe queue while locking `MUTATING` edits to one active writer—and taints the lock if a mutation times out or drops:
+
+```mermaid
+flowchart LR
+    W["Writer AI<br/>(Holds lock_acquire)"]
+    R["Reader AIs<br/>(READ_ONLY checks)"]
+
+    subgraph HUB["collab-mcp Coordinator"]
+        GATE["RBAC + Writer Lock<br/>(1 Writer at a Time)"]
+        QUEUE["Serialized Queue<br/>(1 Call at a Time)"]
+        TAINT["Timeout / Drop<br/>Taint Guard"]
     end
 
-    subgraph Hub["collab-mcp Hub"]
-        AUTH["RBAC & Token Auth<br/>(Reader vs Writer)"]
-        LOCK["Single-Writer<br/>Mutex + TTL Lease"]
-        BOARD["discussion.txt +<br/>activity.jsonl"]
-    end
+    BL["Live App / Backend<br/>(Blender 127.0.0.1:9876 or stdio MCP)"]
 
-    subgraph Backends["Shared Backends"]
-        B1["Blender TCP (9876)"]
-        B2["Any stdio MCP Server"]
-        B3["DB / Browser / Hardware"]
-    end
-
-    L & R & C --> AUTH
-    AUTH --> LOCK --> B1 & B2 & B3
-    AUTH --> BOARD
+    W & R --> GATE --> QUEUE --> BL
+    BL -.->|"Timeout / Drop"| TAINT
 ```
 
 ### Security Model (Local v0.1)
