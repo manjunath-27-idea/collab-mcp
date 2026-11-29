@@ -164,14 +164,14 @@ collab-mcp --workspace /path/to/your/project --config /path/to/clients.json --ba
 collab-mcp --workspace /path/to/your/project --config /path/to/clients.json --backends /path/to/backends.json --transport streamable-http --host 127.0.0.1 --port 8765
 ```
 
-Or use the included launcher scripts (defaults to `--allow-unauthenticated` on `127.0.0.1:8765` unless `-Config` is passed):
+Or use the included launcher scripts (require `-Config` / `clients.json` by default; pass `-AllowUnauthenticated` / `--allow-unauthenticated` for opt-in local dev):
 ```powershell
 # Windows PowerShell
-.\scripts\start_collab.ps1 -Workspace "C:\path\to\your\project"
+.\scripts\start_collab.ps1 -Workspace "C:\path\to\your\project" -Config "C:\path\to\clients.json"
 ```
 ```bash
 # macOS / Linux
-./scripts/start_collab.sh /path/to/your/project
+./scripts/start_collab.sh /path/to/your/project 8765 /path/to/clients.json
 ```
 
 *(See [`AGENTS.md`](./AGENTS.md) for universal AI instructions you can reuse across any MCP-compatible client.)*
